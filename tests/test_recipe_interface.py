@@ -91,7 +91,7 @@ async def test_final_ack_does_not_hide_unsafe_state(upload_api):
 def test_stale_readback_not_accepted_and_mismatch(bridge_module):
     bridge = bridge_module.Bridge({**bridge_module.DEFAULTS, 'state_file': ''})
     line = bridge_module.recipe_line(0, WEIZEN)
-    bridge.recipe_job = {'job_id': 'job', 'device_id': DEVICE, 'result': 'confirmed',
+    bridge.recipe_job = bridge.uploads_by_device[DEVICE] = {'job_id': 'job', 'device_id': DEVICE, 'result': 'confirmed',
                          'steps': [b'$d=A', ('$rz=' + line).encode()], 'step': 2,
                          'confirmed_at': time.time() + 100}
     message = f'rz=header;{DEVICE};timestamp;\r\n{line};signature\r\n'.encode()

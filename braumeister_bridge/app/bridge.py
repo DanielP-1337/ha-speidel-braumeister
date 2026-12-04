@@ -29,6 +29,7 @@ import stat
 import struct
 import time
 import uuid
+from collections import ChainMap
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_plus
@@ -62,6 +63,7 @@ DEFAULTS: dict[str, Any] = {
     "allow_remote_heating": False,
     "program_control_enabled": False,
     "recipe_write_enabled": False,
+    "device_settings": [],
     # Where device requests are forwarded; empty = http://<cloud_host> (for tests)
     "cloud_url": "",
     # Recipe lists are kept here so they survive restarts (empty = do not store)
@@ -69,6 +71,10 @@ DEFAULTS: dict[str, Any] = {
 }
 
 LOCAL_ANSWER = b"Start\r\nOK\r\nDone\r\n"
+DEVICE_OPTIONS = frozenset({
+    "forward_to_cloud", "control_enabled", "program_control_enabled",
+    "manual_pump_enabled", "allow_remote_heating", "recipe_write_enabled",
+})
 CONTROL_TIMEOUT = 5
 LOCAL_ACTIONS = {
     "open_settings": ("101", "8101", b"$k=1"),
@@ -454,6 +460,21 @@ class PublicCloudResolver(AbstractResolver):
 class Bridge:
     def __init__(self, options: dict[str, Any]) -> None:
         self.options = options
+        self.device_settings: dict[str, dict[str, bool]] = {}
+        entries = options.get("device_settings", [])
+        if not isinstance(entries, list):
+            raise ValueError("device_settings must be a list")
+        for entry in entries:
+            device_id = entry.get("device_id") if isinstance(entry, dict) else None
+            if not isinstance(device_id, str) or not device_id.strip():
+                raise ValueError("device_settings requires a device_id for every entry")
+            key = device_id.strip().upper()
+            if key in self.device_settings:
+                raise ValueError(f"Duplicate device_id in device_settings: {key}")
+            overrides = {name: value for name, value in entry.items() if name != "device_id"}
+            if overrides.keys() - DEVICE_OPTIONS or not all(isinstance(value, bool) for value in overrides.values()):
+                raise ValueError(f"Invalid option in device_settings for {key}")
+            self.device_settings[key] = overrides
         self.cloud_host = options["cloud_host"].lower()
         self.devices: dict[str, dict[str, Any]] = {}
         self.session: ClientSession | None = None
@@ -467,18 +488,26 @@ class Bridge:
         self.diagnostic_sequence = 0
         self.local_command: dict[str, Any] | None = None
         self.recipe_job: dict[str, Any] | None = None
+        self.commands_by_device: dict[str, dict[str, Any]] = {}
+        self.uploads_by_device: dict[str, dict[str, Any]] = {}
         self.recipe_jobs: dict[str, dict[str, Any]] = {}
         self.state_file = Path(options["state_file"]) if options.get("state_file") else None
         self.load_recipes()
 
-    def pending_control(self) -> dict[str, Any] | None:
-        command = self.local_command
+    def settings_for(self, device_id: str) -> ChainMap:
+        return ChainMap(self.device_settings.get(device_id.upper(), {}), self.options)
+
+    def any_enabled(self, option: str) -> bool:
+        return self.options[option] is True or any(s.get(option) is True for s in self.device_settings.values())
+
+    def pending_control(self, device_id: str | None = None) -> dict[str, Any] | None:
+        command = self.local_command if device_id is None else self.commands_by_device.get(device_id.upper())
         if command and command["result"] in ("queued", "sent") and time.monotonic() >= command["deadline"]:
             command["result"] = "expired" if command["result"] == "queued" else "unconfirmed"
         return command
 
-    def pending_recipe_job(self) -> dict[str, Any] | None:
-        job = self.recipe_job
+    def pending_recipe_job(self, device_id: str | None = None) -> dict[str, Any] | None:
+        job = self.recipe_job if device_id is None else self.uploads_by_device.get(device_id.upper())
         if job and job["result"] in ("queued", "sending") and time.monotonic() >= job["deadline"]:
             job["result"] = "unconfirmed"
             _LOGGER.warning("Recipe upload to %s timed out after %d of %d steps",
@@ -487,8 +516,8 @@ class Bridge:
 
     def recipe_step(self, device: dict[str, Any], payload: str, can_send: bool) -> bytes | None:
         """Advance the recipe upload on a device poll; return the command to send, if any."""
-        job = self.pending_recipe_job()
-        if not job or job["result"] not in ("queued", "sending") or job["device_id"] != device["device_id"]:
+        job = self.pending_recipe_job(device["device_id"])
+        if not job or job["result"] not in ("queued", "sending"):
             return None
         screen, flags, _slot, count = self.control_screen(payload)
         step = job["step"]
@@ -531,7 +560,7 @@ class Bridge:
             _LOGGER.warning("Could not read %s: %s", self.state_file, err)
             return
         for device_id, data in stored.items():
-            self.devices[device_id] = {
+            self.devices[device_id.upper()] = {
                 "device_id": device_id, "rz": data["rz"], "rz_received": data["rz_received"],
                 "rz_saved": data["rz"],  # already on disk: no rewrite on the first rz after a restart
             }
@@ -540,7 +569,8 @@ class Bridge:
     def save_recipes(self) -> None:
         if not self.state_file:
             return
-        stored = {d: {"rz": v["rz"], "rz_received": v["rz_received"]} for d, v in self.devices.items() if v.get("rz")}
+        stored = {v["device_id"]: {"rz": v["rz"], "rz_received": v["rz_received"]}
+                  for v in self.devices.values() if v.get("rz")}
         try:
             self.state_file.write_text(json.dumps(stored), encoding="utf-8")
         except OSError as err:
@@ -548,7 +578,7 @@ class Bridge:
 
     async def start_session(self, _app: web.Application | None = None) -> None:
         # cloud_url is an internal loopback-test override, not an app option.
-        if self.options["forward_to_cloud"] and not self.options["cloud_url"]:
+        if self.any_enabled("forward_to_cloud") and not self.options["cloud_url"]:
             self.cloud_resolver = PublicCloudResolver(self.options["cloud_dns"])
             self.cloud_session = ClientSession(
                 connector=TCPConnector(resolver=self.cloud_resolver, family=socket.AF_INET, ttl_dns_cache=60),
@@ -579,16 +609,15 @@ class Bridge:
     async def handle_device(self, request: web.Request) -> web.StreamResponse:
         body = await request.read()
         received = time.monotonic()
-        self.record(request.path, body, request.remote)
-        device = self.device_for(body)
+        device = self.record(request.path, body, request.remote)
+        device_id = device["device_id"] if device else ""
+        settings = self.settings_for(device_id)
         sample = device.get("bm_stat_received") if device else None
-        control = self.options.get("control_enabled") is True
-        writing = self.options.get("recipe_write_enabled") is True
+        control = settings["control_enabled"] is True
+        writing = settings["recipe_write_enabled"] is True
         message = self.split_message(body) if control or writing else None
         poll = request.method == "POST" and request.path == "/braumeister/connect" and message and message[0] == "bm_stat"
-        command = self.pending_control() if poll and device and control else None
-        if command and command["device_id"] != device["device_id"]:
-            command = None
+        command = self.pending_control(device_id) if poll and device and control else None
         if command and command["result"] == "sent":
             screen, flags, slot, count = self.control_screen(message[1], device.get("rz", ""))
             zero_delay_start = command["action"] == "confirm_start_delay" and mapping_matches(
@@ -602,7 +631,7 @@ class Bridge:
                 command["result"] = "unconfirmed" if (command.get("mapping") or {}).get("unverified") else "confirmed"
 
         status, headers, answer, source = 200, {"Content-Type": "text/plain; charset=UTF-8"}, LOCAL_ANSWER, "local"
-        if self.options["forward_to_cloud"]:
+        if settings["forward_to_cloud"]:
             started = time.monotonic()
             try:
                 status, headers, answer = await self.forward_to_cloud(request, body)
@@ -616,18 +645,17 @@ class Bridge:
             )
 
         sending = None
-        if (command and self.pending_control() is command and command["result"] == "queued"
-                and self.options.get("control_enabled") is True
+        if (command and self.pending_control(device_id) is command and command["result"] == "queued"
+                and settings["control_enabled"] is True
                 and device.get("bm_stat_received") == sample
                 and time.monotonic() - received < CONTROL_TIMEOUT):
             before, _, key = control_transition(command)
             screen, flags, slot, count = self.control_screen(message[1], device.get("rz", ""))
             action = command["action"]
-            if action in ACTUATOR_OPTIONS and self.options.get(ACTUATOR_OPTIONS[action]) is not True:
+            if action in ACTUATOR_OPTIONS and settings[ACTUATOR_OPTIONS[action]] is not True:
                 command["result"] = "state_changed"
-            elif action in ("resume_program", "confirm_malt_added") and not self.program_resume_allowed():
-                command["result"] = "state_changed"
-            elif action in ("confirm_start_delay", "start_now", "confirm_water_filled") and not self.program_resume_allowed():
+            elif (action in ("resume_program", "confirm_malt_added", "start_boil", "confirm_start_delay", "start_now",
+                             "confirm_water_filled") and not self.program_resume_allowed(settings)):
                 command["result"] = "state_changed"
             elif command.get("mapping") and (not mapping_matches(message[1], command["mapping"]["guard"])
                                               or mapping_rule(action, message[1]) is None):
@@ -643,7 +671,8 @@ class Bridge:
                 source = "local_control"
                 command["result"] = "sending"
                 sending = command
-        if poll and device and writing and sending is None:
+        if (poll and device and settings["recipe_write_enabled"] is True and sending is None
+                and device.get("bm_stat_received") == sample):
             step = self.recipe_step(device, message[1], status == 200 and answer == LOCAL_ANSWER)
             if step:
                 answer = b"Start\r\n" + step + b"\r\nOK\r\nDone\r\n"
@@ -771,29 +800,25 @@ class Bridge:
         kind, payload = text.split("=", 1)
         return kind, payload
 
-    def device_for(self, body: bytes) -> dict[str, Any] | None:
-        message = self.split_message(body)
-        if not message:
-            return None
-        parts = message[1].split(";")
-        return self.devices.get(parts[1]) if len(parts) > 1 else None
-
-    def record(self, path: str, body: bytes, remote: str | None) -> None:
+    def record(self, path: str, body: bytes, remote: str | None) -> dict[str, Any] | None:
         message = self.split_message(body)
         if not message:
             _LOGGER.debug("Unrecognized request to %s from %s", path, remote)
             return
         kind, payload = message
         parts = payload.split(";")
-        if len(parts) < 2:
+        if len(parts) < 2 or not parts[1]:
             return
         device_id = parts[1]
-        device = self.devices.setdefault(device_id, {"device_id": device_id})
+        device = self.devices.setdefault(device_id.upper(), {"device_id": device_id})
+        # Keep the routing identity and locally derived state owned by the Bridge.
+        if kind in {"device_id", "remote", "last_state", "rz_saved", "alarm_bm_stat"} or kind.endswith("_received"):
+            return device
         changed = device.get(kind) != payload
         device[kind] = payload
         device[f"{kind}_received"] = time.time()
-        job = self.recipe_job
-        if (kind == "rz" and job and job["device_id"] == device_id and job["result"] == "confirmed"
+        job = self.uploads_by_device.get(device_id.upper())
+        if (kind == "rz" and job and job["result"] == "confirmed"
                 and job.get("content_verification", "not_available") == "not_available"
                 and device["rz_received"] > job["confirmed_at"]):
             actual = [line.strip() for line in self._recipes_part(payload).splitlines() if line.strip()]
@@ -814,6 +839,7 @@ class Bridge:
             device["rz_saved"] = payload
             self.save_recipes()
             _LOGGER.info("Recipe list of %s changed, saved", device_id)
+        return device
 
     @staticmethod
     def _recipes_part(payload: str) -> str:
@@ -842,9 +868,9 @@ class Bridge:
 
     # -- local API ----------------------------------------------------------
 
-    def program_resume_allowed(self):
-        return (self.options.get("program_control_enabled") is True
-                and self.options.get("allow_remote_heating") is True)
+    @staticmethod
+    def program_resume_allowed(settings):
+        return settings["program_control_enabled"] is True and settings["allow_remote_heating"] is True
 
     @staticmethod
     def control_indicator(payload):
@@ -872,12 +898,16 @@ class Bridge:
         return fields[3], fields[14], fields[9], count
 
     async def api_control(self, request: web.Request) -> web.Response:
-        if self.options.get("control_enabled") is not True:
+        if not self.any_enabled("control_enabled"):
             raise web.HTTPForbidden(text="Local control is disabled")
         if request.remote not in ("127.0.0.1", "::1") or "Origin" in request.headers:
             raise web.HTTPForbidden(text="Local API clients only")
         if request.method == "GET":
-            command = self.pending_control()
+            device_id = request.query.get("device_id")
+            command = self.pending_control(device_id)
+            target = device_id if device_id is not None else (command or {}).get("device_id")
+            if target is not None and not self.settings_for(target)["control_enabled"]:
+                raise web.HTTPForbidden(text="Local control is disabled for this device")
             return web.json_response({
                 key: command[key] for key in ("device_id", "action", "result")
             } if command else {})
@@ -894,19 +924,23 @@ class Bridge:
         device_id, action = data["device_id"], data["action"]
         if not isinstance(device_id, str) or not isinstance(action, str):
             raise web.HTTPBadRequest(text="Expected string fields")
-        device = self.devices.get(device_id, {})
+        settings = self.settings_for(device_id)
+        if not settings["control_enabled"]:
+            raise web.HTTPForbidden(text="Local control is disabled for this device")
+        device = self.devices.get(device_id.upper(), {})
+        device_id = device.get("device_id", device_id)
         age = time.time() - device.get("bm_stat_received", 0)
         if not 0 <= age < CONTROL_TIMEOUT:
             raise web.HTTPConflict(text="Fresh device status required")
         screen, flags, slot, count = self.control_screen(device.get("bm_stat", ""), device.get("rz", ""))
         if action not in LOCAL_ACTIONS and action not in PROGRAM_KEYS and action not in MAPPING_KEYS:
             raise web.HTTPBadRequest(text="Unsupported action")
-        if action in ACTUATOR_OPTIONS and self.options.get(ACTUATOR_OPTIONS[action]) is not True:
+        if action in ACTUATOR_OPTIONS and settings[ACTUATOR_OPTIONS[action]] is not True:
             raise web.HTTPForbidden(text="Manual actuator control is disabled")
         source_indicator = target_indicator = target_screen = None
         mapping = None
         if action in MAPPING_KEYS:
-            if action in ("confirm_start_delay", "start_now", "confirm_water_filled") and not self.program_resume_allowed():
+            if action in ("confirm_start_delay", "start_now", "confirm_water_filled") and not self.program_resume_allowed(settings):
                 raise web.HTTPForbidden(text="Delayed start requires program_control_enabled and allow_remote_heating")
             mapping = mapping_rule(action, device.get("bm_stat", ""))
             if mapping is None:
@@ -914,7 +948,7 @@ class Bridge:
             target_screen = mapping["targets"][3]
             target_flags = ("Ph",) if action in ("start_now", "confirm_water_filled") else ("ph",)
         elif action in PROGRAM_KEYS:
-            if action in ("resume_program", "confirm_malt_added", "start_boil") and not self.program_resume_allowed():
+            if action in ("resume_program", "confirm_malt_added", "start_boil") and not self.program_resume_allowed(settings):
                 raise web.HTTPForbidden(text="Program resume requires program_control_enabled and allow_remote_heating")
             source_indicator = self.control_indicator(device.get("bm_stat", ""))
             transition = program_transition(action, screen, flags, source_indicator)
@@ -941,14 +975,14 @@ class Bridge:
             source_slot = slot
             if action in RECIPE_MOVES:
                 target_slot = str((int(slot) + RECIPE_MOVES[action]) % int(count))
-        command = self.pending_control()
+        command = self.pending_control(device_id)
         if command and command["result"] in ("queued", "sending", "sent"):
             raise web.HTTPConflict(text="A local command is already pending")
-        job = self.pending_recipe_job()
+        job = self.pending_recipe_job(device_id)
         if job and job["result"] in ("queued", "sending"):
             raise web.HTTPConflict(text="A recipe upload is in progress")
         now = time.monotonic()
-        self.local_command = {
+        self.local_command = self.commands_by_device[device_id.upper()] = {
             "device_id": device_id, "action": action, "result": "queued",
             "source_slot": source_slot, "target_slot": target_slot,
             "recipe_count": count,
@@ -961,7 +995,8 @@ class Bridge:
         return web.json_response({"result": "queued"}, status=202)
 
     def recipe_readiness(self, device_id: str) -> dict[str, Any]:
-        device = next((d for d in self.devices.values() if d["device_id"].lower() == device_id.lower()), {})
+        device = self.devices.get(device_id.upper(), {})
+        enabled = self.settings_for(device_id)["recipe_write_enabled"] is True
         age = time.time() - device.get("bm_stat_received", 0)
         fresh = bool(device) and 0 <= age < CONTROL_TIMEOUT
         payload = device.get("bm_stat", "")
@@ -971,7 +1006,7 @@ class Bridge:
         screen, flags, _, _ = self.control_screen(payload)
         valid = fresh and readable
         reasons = []
-        if self.options.get("recipe_write_enabled") is not True:
+        if not enabled:
             reasons.append("upload_disabled")
         if not fresh:
             reasons.append("device_status_stale")
@@ -979,7 +1014,7 @@ class Bridge:
             reasons.append("device_status_unreadable")
         elif (screen, flags) != ("101", "ph"):
             reasons.append("device_not_idle")
-        command, job = self.pending_control(), self.pending_recipe_job()
+        command, job = self.pending_control(device_id), self.pending_recipe_job(device_id)
         if (command and command["result"] in ("queued", "sending", "sent")) or (job and job["result"] in ("queued", "sending")):
             reasons.append("busy")
         return {
@@ -988,7 +1023,7 @@ class Bridge:
             "main_menu": screen == "101" if valid else None,
             "pump_on": flags[0] == "P" if valid and flags in ("ph", "Ph", "pH", "PH", "pi", "Pi") else None,
             "heater_on": flags[1] in ("H", "i") if valid and flags in ("ph", "Ph", "pH", "PH", "pi", "Pi") else None,
-            "upload_enabled": self.options.get("recipe_write_enabled") is True,
+            "upload_enabled": enabled,
             "ready_for_upload": not reasons, "blocking_reasons": reasons,
             "replaces_all_recipes": True,
         }
@@ -1008,16 +1043,22 @@ class Bridge:
 
     async def api_recipes(self, request: web.Request) -> web.Response:
         """Replace all recipes on a device (GET: outcome of the last upload)."""
-        if self.options.get("recipe_write_enabled") is not True:
+        if not self.any_enabled("recipe_write_enabled"):
             raise web.HTTPForbidden(text="Recipe upload is disabled")
         if request.remote not in ("127.0.0.1", "::1") or "Origin" in request.headers:
             raise web.HTTPForbidden(text="Local API clients only")
         if request.method == "GET":
-            job = self.pending_recipe_job()
+            device_id = request.query.get("device_id")
+            job = self.pending_recipe_job(device_id)
             if "job_id" in request.query:
                 job = self.recipe_jobs.get(request.query["job_id"])
-                if job is None:
+                if job is None or (device_id is not None and job["device_id"].upper() != device_id.upper()):
                     raise web.HTTPNotFound(text="Unknown or expired upload job")
+                self.pending_recipe_job(job["device_id"])
+            target = device_id if device_id is not None else (job or {}).get("device_id")
+            if target is not None and not self.settings_for(target)["recipe_write_enabled"]:
+                raise web.HTTPForbidden(text="Recipe upload is disabled for this device")
+            if "job_id" in request.query:
                 return web.json_response(self.recipe_job_status(job))
             return web.json_response({
                 "device_id": job["device_id"], "result": job["result"],
@@ -1036,7 +1077,9 @@ class Bridge:
         device_id, recipes = data["device_id"], data["recipes"]
         if not isinstance(device_id, str) or not isinstance(recipes, list) or not 1 <= len(recipes) <= RECIPE_SLOTS:
             raise web.HTTPBadRequest(text=f"Expected a device_id and 1 to {RECIPE_SLOTS} recipes")
-        device = next((d for d in self.devices.values() if d["device_id"].lower() == device_id.lower()), {})
+        if not self.settings_for(device_id)["recipe_write_enabled"]:
+            raise web.HTTPForbidden(text="Recipe upload is disabled for this device")
+        device = self.devices.get(device_id.upper(), {})
         device_id = device.get("device_id", device_id)
         age = time.time() - device.get("bm_stat_received", 0)
         if not 0 <= age < CONTROL_TIMEOUT:
@@ -1056,7 +1099,7 @@ class Bridge:
         if not readiness["ready_for_upload"]:
             raise web.HTTPConflict(text=", ".join(readiness["blocking_reasons"]))
         steps = [b"$d=A"] + [b"$rz=" + line.encode("ascii") for line in lines]
-        self.recipe_job = {
+        self.recipe_job = self.uploads_by_device[device_id.upper()] = {
             "job_id": uuid.uuid4().hex,
             "device_id": device_id, "result": "queued", "steps": steps,
             "counts": list(range(len(steps))), "step": 0, "sent_at": None, "attempts": 0,
@@ -1064,8 +1107,13 @@ class Bridge:
         }
         _LOGGER.info("Recipe upload to %s queued (%d recipes)", device_id, len(lines))
         self.recipe_jobs[self.recipe_job["job_id"]] = self.recipe_job
-        while len(self.recipe_jobs) > 32:
-            del self.recipe_jobs[next(iter(self.recipe_jobs))]
+        if len(self.recipe_jobs) > 32:
+            for old_id, old_job in list(self.recipe_jobs.items()):
+                self.pending_recipe_job(old_job["device_id"])
+                if old_job["result"] not in ("queued", "sending"):
+                    del self.recipe_jobs[old_id]
+                    if len(self.recipe_jobs) <= 32:
+                        break
         return web.json_response(self.recipe_job_status(self.recipe_job), status=202)
 
     async def api_status(self, request: web.Request) -> web.Response:

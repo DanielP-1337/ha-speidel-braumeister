@@ -2,8 +2,8 @@
 
 Receives the data your Speidel Braumeister sends to the My Speidel cloud, directly in Home
 Assistant. The Speidel Braumeister integration then reads the status locally, about once per
-second instead of via the web interface. The data is still forwarded to My Speidel, so the
-app and the web interface keep working.
+second instead of via the web interface. By default the Bridge also forwards each device's
+data to My Speidel so its app and web interface can use it.
 
 Works with Braumeisters with the WiFi module and firmware 1.1.27.
 
@@ -59,7 +59,41 @@ App option: `passthrough_url: http://127.0.0.1:8300`
 | `api_port` | `8642` | Local status API for the integration (only reachable from the host). |
 | `log_level` | `info` | `debug` logs every message. |
 | `recipe_write_enabled` | `false` | Allow replacing the device's recipes via the local API (see *Recipe upload*). |
+| `device_settings` | `[]` | Override selected options for individual device IDs. |
 
+### Several Braumeisters on one Bridge
+
+Each controller reports its own device ID. A new controller automatically inherits the
+top-level options. To give a device different settings, copy its ID from the Speidel
+integration's device picker into **Braumeister Bridge (Beta) → Configuration**. Use the
+same procedure for a physical controller and a browser emulator. IDs are case-insensitive.
+
+This example uses three fictional IDs. The first kettle uses My Speidel and local menu
+control, the second also accepts local recipe uploads, and the third uses local menu
+control with cloud forwarding disabled.
+
+```yaml
+forward_to_cloud: true
+control_enabled: true
+recipe_write_enabled: false
+device_settings:
+  - device_id: "00000000000000AA"
+  - device_id: "00000000000000BB"
+    recipe_write_enabled: true
+  - device_id: "00000000000000CC"
+    forward_to_cloud: false
+```
+
+An entry can override `forward_to_cloud`, `control_enabled`, `program_control_enabled`,
+`manual_pump_enabled`, `allow_remote_heating` and `recipe_write_enabled`. Omit a setting
+to inherit its current top-level value. A device using only defaults needs no entry.
+DNS, listener ports and diagnostics apply to the Bridge as a whole. Save the options
+and restart the Bridge app to apply changes.
+
+In Home Assistant, add an integration entry for each controller and bind each dashboard
+or HBAC card to its own device. Use **Local Bridge only (no cloud)** in the integration
+for a controller operated locally. The Bridge's `forward_to_cloud` setting determines
+whether that controller's device traffic reaches My Speidel.
 
 ## Cloud DNS and AdGuard rewrites
 
@@ -166,13 +200,15 @@ List navigation uses the device-reported recipe count (one to nine) and
 confirms the expected highlighted slot, including wraparound.
 
 The Bridge requires recent status with both actuators off. HTTP 202 means the
-action is queued. Only one action can be pending across the Bridge.
+action is queued. Each device can have one pending action or recipe upload.
+Other devices can receive their own actions and uploads at the same time.
 
 The Bridge adds the key once on a fresh matching device poll with the
 standard successful acknowledgment, including the local reply when cloud
 forwarding is disabled or unavailable. Other cloud responses pass through
-as received by the normal forwarding path. GET `/api/control` returns the
-latest action's outcome. A later device poll reporting the expected screen
+as received by the normal forwarding path. GET `/api/control?device_id=<ID>`
+returns the latest action for that device. Omitting `device_id` returns the
+latest action submitted to the Bridge. A later device poll reporting the expected screen
 and actuator flags marks it confirmed. An action expires after five seconds
 in the queue or becomes unconfirmed after five seconds awaiting telemetry.
 
@@ -237,8 +273,10 @@ Assistant, use the action **Speidel Braumeister: Upload recipes**
 The device must show the main menu with pump and heater off. The Bridge then
 replays what My Speidel does: it deletes all recipes (`$d=A`) and writes one slot
 per poll (`$rz=…`), each confirmed by the recipe count in the next status and
-resent up to three times. GET `/api/recipes` returns `queued`, `sending`,
+resent up to three times. GET `/api/recipes?device_id=<ID>` returns `queued`, `sending`,
 `confirmed`, `state_changed` (device left the main menu) or `unconfirmed`.
+Use the `job_id` returned on submission to follow a particular upload. The
+API accepts both `device_id` and `job_id` to check that the job belongs to the device.
 
 If an upload stops halfway, the device has only the recipes written so far:
 simply upload again. The last recipe list the device reported is kept in

@@ -225,6 +225,7 @@ async def test_select_recipe_uses_live_count_and_rechecks_before_dispatch(bridge
                 assert (await queue()).status == 202
                 assert await poll(count, count - 1) == b'Start\r\n$k=4\r\nOK\r\nDone\r\n'
                 bridge.local_command = None
+                bridge.commands_by_device.pop(DEVICE, None)
                 await poll(count, 0)
                 assert (await queue()).status == 202
                 assert await poll(1 if count != 1 else 2, 0) == ack

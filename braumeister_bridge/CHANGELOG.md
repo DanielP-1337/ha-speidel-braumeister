@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1-beta.16
+
+- Configure My Speidel forwarding, menu and program controls, manual pump, remote heating and recipe uploads per device under `device_settings`. New controllers inherit the top-level options.
+- Run menu actions and recipe uploads independently on different controllers. Each device confirms its own key presses, recipe count and recipe contents.
+- Use `device_id` on the loopback control and recipe status endpoints to follow a specific controller.
+
 ## 0.5.1-beta.8
 
 - Allow guarded Resume in the observed 2310 purge intermediate pause and 2810 first-rest pause.

@@ -1,5 +1,5 @@
 name: Braumeister Bridge (Beta)
-version: "0.5.1-beta.15"
+version: "0.5.1-beta.16"
 slug: braumeister_bridge
 description: Receives the Speidel Braumeister's cloud traffic locally (DNS + port 80) for the Speidel Braumeister integration
 url: https://github.com/DanielP-1337/ha-speidel-braumeister/tree/beta/braumeister_bridge
@@ -29,6 +29,7 @@ options:
   manual_pump_enabled: false
   allow_remote_heating: false
   recipe_write_enabled: false
+  device_settings: []
 schema:
   bridge_ip: str?
   cloud_host: str
@@ -48,3 +49,11 @@ schema:
   manual_pump_enabled: bool
   allow_remote_heating: bool
   recipe_write_enabled: bool
+  device_settings:
+    - device_id: str
+      forward_to_cloud: bool?
+      control_enabled: bool?
+      program_control_enabled: bool?
+      manual_pump_enabled: bool?
+      allow_remote_heating: bool?
+      recipe_write_enabled: bool?

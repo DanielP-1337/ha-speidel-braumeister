@@ -12,10 +12,13 @@ Install **Braumeister Bridge (Beta)** from **Braumeister Bridge — Beta**.
 This channel initially contains the tested Bridge 0.5.1-beta.7 runtime from
 integration release 3.2.1-beta.9. The channel now includes Bridge 0.5.1-beta.8
 from tested integration release 3.2.1-beta.10 (verified resume contexts).
-The current update is Bridge 0.5.1-beta.15 from tested release 3.2.1-beta.17,
+Bridge 0.5.1-beta.15 comes from tested release 3.2.1-beta.17,
 adding normal heating-to-boil pause with qH/000 and the observed pH target after
 rest-end acknowledgment from Pi. Rest-end source qi remains unverified and rejected.
-Only the App Store name and links differ from the corresponding release.
+Bridge 0.5.1-beta.16 adds per-device cloud forwarding and local permissions. Each
+controller can process its own menu commands and recipe uploads concurrently.
+Existing installations inherit their top-level settings. See the [Bridge configuration](../braumeister_bridge/DOCS.md#several-braumeisters-on-one-bridge)
+for an example with three devices.
 The Supervisor builds the AMD64/ARM64 app using the supplied build.yaml;
 updates are subsequently offered in the app's Info page when this channel
 publishes a higher version. HACS continues to manage the integration,
