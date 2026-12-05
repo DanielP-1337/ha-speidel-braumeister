@@ -16,6 +16,8 @@ from .const import (
 )
 from .coordinator import SpeidelBraumeisterDataCoordinator
 from .entity import SpeidelBraumeisterEntity
+from .kit_client import KIT_MODE
+from homeassistant.helpers.entity import DeviceInfo
 
 # Entities only read the coordinator's data, no requests of their own
 PARALLEL_UPDATES = 0
@@ -34,6 +36,16 @@ async def async_setup_entry(
 ) -> None:
     """Set up Speidel Braumeister sensors from a config entry."""
     coordinator: SpeidelBraumeisterDataCoordinator = entry.runtime_data
+    if entry.data.get("transport") == KIT_MODE:
+        description = next(item for item in SENSOR_TYPES if item.key == "temperature")
+        entity = SpeidelBraumeisterSensor(coordinator, description)
+        entity._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, coordinator.machine_uuid)}, name=entry.title,
+            manufacturer="Speidel", model="Braumeister Upgrade-Kit",
+            configuration_url=entry.data["address"],
+        )
+        async_add_entities([entity])
+        return
 
     entities = []
     for description in SENSOR_TYPES:

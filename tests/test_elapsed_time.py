@@ -29,7 +29,7 @@ def entity_module(platform):
         'issue_entities.entity': mod('entity', SpeidelBraumeisterEntity=Entity),
         'homeassistant.config_entries': mod('config', ConfigEntry=object),
         'homeassistant.core': mod('core', HomeAssistant=object),
-        'homeassistant.helpers.entity': mod('entity', EntityCategory=EntityCategory),
+        'homeassistant.helpers.entity': mod('entity', EntityCategory=EntityCategory, DeviceInfo=dict),
         'homeassistant.helpers.entity_platform': mod('platform', AddEntitiesCallback=object),
         'homeassistant.components.sensor': mod('sensor', SensorEntity=type('Sensor', (), {}), SensorEntityDescription=SimpleNamespace),
         'homeassistant.components.binary_sensor': mod('binary', BinarySensorEntity=type('Binary', (), {}), BinarySensorEntityDescription=SimpleNamespace),

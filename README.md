@@ -7,14 +7,19 @@
 
 > New hardware-mapping beta: [versions, installation and test guide](docs/mapping-beta.md).
 
-# Speidel Braumeister Home Assistant Integration for Firmware V1.1.27 Sep 12 2018
+# Speidel Braumeister for Home Assistant
 
 [![hacs][hacs-badge]][hacs]
 [![GitHub Release][release-badge]][release]
 [![License][license-badge]][license]
 [![Tests][tests-badge]][tests]
 
-A Home Assistant integration for Speidel Braumeister brewing systems via the My Speidel Cloud API. This integration allows you to monitor your Braumeister brewing process with real-time data and recipe information. Not every Braumeister works yet, see [Device Requirements](#device-requirements).
+Choose a connection for each controller when you add it to Home Assistant.
+
+| Controller | Connection | Features |
+| --- | --- | --- |
+| Touchscreen Upgrade Kit | Direct HTTPS to the controller on your LAN | Live touchscreen, temperature sensor, and individual recipe uploads from HBAC. [Setup and test results](docs/local-upgrade-kit.md) |
+| Classic Braumeister with a Wi-Fi module | Braumeister Bridge app or MySpeidel | Brewing status, recipe slots, and controls. [Device requirements](#device-requirements) |
 
 ## Features
 
@@ -263,13 +268,13 @@ The integration supports multiple UUID formats and will try them automatically:
 
 ### My Speidel Account
 
-You need a **My Speidel account** with your Braumeister registered. The integration uses XHR polling (the same method as the web interface) which works for all users without requiring a subscription.
+For cloud mode, register the Braumeister with your MySpeidel account. The integration polls the same interface as the MySpeidel website. For the touchscreen controller, use its [local device sign-in](docs/local-upgrade-kit.md).
 
 ### Device Requirements
 
 - Known to work: Braumeister 20 L with WiFi module and Braumeister 20 L PLUS, both with firmware V1.1.27. Known not to work yet: Braumeister PLUS 50 L with firmware 1.8.3 (#7). Other models and firmware versions are untested. Please report what works for yours. Does it not work? See [Helping with newer Braumeister models](docs/NEW_DEVICES.md): a diagnostics download is all we need to start.
 - Device connected to your local WiFi network
-- Device registered with My Speidel cloud service
+- Cloud mode requires device registration with MySpeidel.
 
 ## How It Works
 
