@@ -181,7 +181,7 @@ async def test_diagnostic_entities_registration_and_unknown_states():
         'homeassistant.config_entries': mod('config', ConfigEntry=object),
         'homeassistant.core': mod('core', HomeAssistant=object, callback=lambda fn: fn),
         'homeassistant.helpers.event': mod('event', async_track_time_interval=lambda *args: lambda: None),
-        'homeassistant.helpers.entity': mod('entity', EntityCategory=EntityCategory),
+        'homeassistant.helpers.entity': mod('entity', EntityCategory=EntityCategory, DeviceInfo=dict),
         'homeassistant.helpers.entity_platform': mod('platform', AddEntitiesCallback=object),
         'homeassistant.components.sensor': mod('sensor', SensorEntity=type('Sensor', (), {}), SensorEntityDescription=SimpleNamespace),
         'homeassistant.components.binary_sensor': mod('binary', BinarySensorEntity=type('Binary', (), {}), BinarySensorEntityDescription=SimpleNamespace),
@@ -191,7 +191,7 @@ async def test_diagnostic_entities_registration_and_unknown_states():
         binaries = importlib.import_module('rtc_entities.binary_sensor')
         obj = SimpleNamespace(data={'rtc_offset': 30, 'rtc_warning': True})
         hass = SimpleNamespace()
-        entry = SimpleNamespace(entry_id='test', runtime_data=obj)
+        entry = SimpleNamespace(entry_id='test', runtime_data=obj, data={})
         entities = []
         await sensors.async_setup_entry(hass, entry, entities.extend)
         await binaries.async_setup_entry(hass, entry, entities.extend)

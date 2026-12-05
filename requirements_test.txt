@@ -5,3 +5,4 @@ ruff
 pyyaml
 aiodns
 tzdata
+Pillow>=10.1
