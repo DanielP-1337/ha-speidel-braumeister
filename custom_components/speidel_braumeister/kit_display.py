@@ -32,25 +32,44 @@ def _references():
                     mask = image.point(lambda value: 255 if value >= cutoff else 0)
                     mask = mask.crop(mask.getbbox())
                     result.setdefault(char, []).append((_normalized(mask), mask.width / mask.height))
-    # The controller's six has a straight diagonal stem. At native resolution
-    # the system fonts can make a four the closer match. Include its display glyph.
-    six = (
-        "....##..",
-        "...###..",
-        "...##...",
-        "..###...",
-        "..###...",
-        ".######.",
-        ".#######",
-        "###..###",
-        "###...##",
-        ".#######",
-        ".######.",
-        "...###..",
-    )
-    mask = Image.new("L", (len(six[0]), len(six)))
-    mask.putdata([255 if pixel == "#" else 0 for row in six for pixel in row])
-    result["6"].append((_normalized(mask), mask.width / mask.height))
+    # Both digits share a diagonal stroke in the controller's header font.
+    # The four extends below its crossbar on the right, the six closes a loop.
+    # Keep both at native resolution so neither has to match a substitute font.
+    device_digits = {
+        "4": (
+            "....##...",
+            "...###...",
+            "...###...",
+            "..###....",
+            "..###....",
+            "..#####..",
+            ".###.##..",
+            ".###.###.",
+            "########.",
+            "#########",
+            "########.",
+            ".....##..",
+            ".....##..",
+        ),
+        "6": (
+            "....##..",
+            "...###..",
+            "...##...",
+            "..###...",
+            "..###...",
+            ".######.",
+            ".#######",
+            "###..###",
+            "###...##",
+            ".#######",
+            ".######.",
+            "...###..",
+        ),
+    }
+    for digit, rows in device_digits.items():
+        mask = Image.new("L", (len(rows[0]), len(rows)))
+        mask.putdata([255 if pixel == "#" else 0 for row in rows for pixel in row])
+        result[digit].append((_normalized(mask), mask.width / mask.height))
     return result
 
 
