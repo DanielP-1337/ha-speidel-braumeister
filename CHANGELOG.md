@@ -7,10 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.1] - 2026-12-14
+
+This is a release of the [DanielP-1337 fork](https://github.com/DanielP-1337/ha-speidel-braumeister/releases/tag/v3.4.1).
+It packages [upstream commit 6342d60](https://github.com/omphteliba/ha-speidel-braumeister/commit/6342d60c8c59a8ffb8e4f3469c4e13e668c66d42) with only the integration version and this changelog updated.
+Installing the integration through Marketplace leaves the separately installed Bridge app unchanged.
+
 ### Added
 - Repair issue under Settings → System → Repairs while the Braumeister's clock is off (**Check RTC**); it disappears once the clock is within 5 minutes again (quality scale Gold: repair issues)
 - `quality_scale.yaml` with the status of every quality scale rule
-- Braumeister Bridge: cloud forwarding, local control permissions and recipe uploads can be set per Braumeister in `device_settings`, so one Bridge can keep one kettle local while another keeps using MySpeidel. Each device has its own pending action and upload (thanks to DanielP-1337, #42)
+- The Bridge source supports separate cloud forwarding, control permissions, and recipe uploads for each Braumeister through `device_settings`. Each device has its own pending action and upload. See [upstream PR #42](https://github.com/omphteliba/ha-speidel-braumeister/pull/42).
+- The compatibility guide now covers the [PLUS 50 L display and temperature report](https://github.com/omphteliba/ha-speidel-braumeister/pull/44) and lists touchscreen upgrade sets for the BM10, BM20, and BM50.
 
 ### Changed
 - The legacy MySpeidel fallbacks (used only when the Bridge, XHR polling and the timeseries API deliver nothing) log a one-time warning when they deliver data. They are planned for removal; if you see this warning, please open an issue with the diagnostics
@@ -20,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - While a Braumeister that sends through the Braumeister Bridge is switched off, MySpeidel's server errors (HTTP 500) are expected and no longer logged as a warning every minute; they are logged at debug level
-- A Braumeister that sends through the Braumeister Bridge but is switched off no longer keeps its entry "not ready" (retried every 10 minutes) when MySpeidel fails or asks for a pause. The entry starts and shows the device as offline, and picks up data as soon as the device is switched on
+- If the Bridge recognizes a Braumeister but has no fresh status and MySpeidel polling fails or pauses, the integration reports the device as offline. It picks up fresh Bridge data when the device returns. A pause during the initial MySpeidel sign-in can still delay setup.
 
 ## [3.4.0] - 2026-12-07
 
